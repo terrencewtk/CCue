@@ -10,7 +10,7 @@
 
 ## Audio Capture
 
-- **16 kHz mono PCM16:** The Rust sidecar resamples captured float audio and emits 100 ms chunks.
+- **16 kHz mono PCM16:** The Rust sidecar resamples captured float audio and emits 10 ms chunks.
 - **Default system output:** Device selection is not currently exposed.
 
 ## Desktop Experience

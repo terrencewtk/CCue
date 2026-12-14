@@ -17,6 +17,7 @@ export class CaptureController {
   private starting?: Promise<{ ok: true }>;
   private sessionId = 0;
   private audioClockMs = 0;
+  private pendingDraft?: () => void;
   private partialTranslationTimer?: NodeJS.Timeout;
   private partialTranslationGeneration = 0;
   private readonly translationScheduler: LatestTranslationScheduler;
@@ -179,22 +180,20 @@ export class CaptureController {
 
   private handlePartial(utterance: Parameters<CaptionService["updateLiveCaption"]>[0], source: string): void {
     this.captions.updateLiveCaption({ ...utterance, translation: "" }, source, true);
-    this.cancelPartialTranslation();
-    if (!this.translationReady || !utterance.text.trim()) return;
-    const segments = segmentDraftSentences(utterance.text);
+    if (!this.translationReady || !utterance.text.trim()) {
+      this.cancelPartialTranslation();
+      return;
+    }
 
-    const generation = this.partialTranslationGeneration;
+    // Apple emits several revisions a few milliseconds apart. Keep the first
+    // deadline so continuous updates cannot postpone translation indefinitely.
+    const generation = ++this.partialTranslationGeneration;
     const sessionId = this.sessionId;
-    this.partialTranslationTimer = setTimeout(() => {
-      this.partialTranslationTimer = undefined;
+    this.pendingDraft = () => {
       this.translationScheduler.submitPartial({
-        segments,
-        isCurrent: () => (
-          !this.capturing
-            ? false
-            : sessionId === this.sessionId
-              && generation === this.partialTranslationGeneration
-        ),
+        segments: segmentDraftSentences(utterance.text),
+        isCurrent: () => this.capturing && sessionId === this.sessionId
+          && generation === this.partialTranslationGeneration,
         complete: (translations) => {
           const translation = translations
             .map((value) => value.replace(/\s+/gu, " ").trim())
@@ -202,7 +201,14 @@ export class CaptureController {
           this.captions.updateLiveCaption({ ...utterance, translation }, source);
         }
       });
-    }, 180);
+    };
+    if (this.partialTranslationTimer) return;
+    this.partialTranslationTimer = setTimeout(() => {
+      this.partialTranslationTimer = undefined;
+      const submit = this.pendingDraft;
+      this.pendingDraft = undefined;
+      submit?.();
+    }, 24);
   }
 
   private handleFinal(utterance: Parameters<CaptionService["commitUtterance"]>[0], source: string): void {
@@ -225,6 +231,7 @@ export class CaptureController {
   }
 
   private cancelPartialTranslation(): void {
+    this.pendingDraft = undefined;
     this.partialTranslationGeneration += 1;
     if (this.partialTranslationTimer) clearTimeout(this.partialTranslationTimer);
     this.partialTranslationTimer = undefined;

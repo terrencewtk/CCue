@@ -13,7 +13,9 @@ use std::thread;
 use std::time::Duration;
 
 const TARGET_SAMPLE_RATE: u32 = 16_000;
-const OUTPUT_CHUNK_SAMPLES: usize = 1_600;
+// Keep the FFT window and outgoing packet aligned to avoid a second buffer.
+const CHUNKS_PER_SECOND: u32 = 100;
+const OUTPUT_CHUNK_SAMPLES: usize = (TARGET_SAMPLE_RATE / CHUNKS_PER_SECOND) as usize;
 
 #[derive(Deserialize)]
 struct Command {
@@ -39,13 +41,13 @@ struct StreamingResampler {
 impl StreamingResampler {
     fn new(source_rate: u32) -> Result<Self> {
         let source_rate = source_rate.max(1);
-        let input_chunk_frames = (source_rate / 10).max(1) as usize;
+        let input_chunk_frames = (source_rate / CHUNKS_PER_SECOND).max(1) as usize;
         let inner = Fft::<f32>::new(
             source_rate as usize,
             TARGET_SAMPLE_RATE as usize,
             input_chunk_frames,
             1,
-            FixedSync::Input,
+            FixedSync::Both,
         )?;
         Ok(Self {
             source_rate,
@@ -264,6 +266,20 @@ mod tests {
         let margin = TARGET_SAMPLE_RATE as usize / 10;
         let settled = &samples[margin..samples.len() - margin];
         (settled.iter().map(|sample| sample * sample).sum::<f32>() / settled.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn delivers_speech_in_ten_millisecond_packets() {
+        for rate in [44_100, 48_000, 96_000] {
+            let mut resampler = StreamingResampler::new(rate).unwrap();
+            let mut output = Vec::new();
+            let input = vec![0.0; rate as usize / 100];
+            for packet in 1..=100 {
+                resampler.push(&input, &mut output).unwrap();
+                assert_eq!(output.len(), packet * 160);
+            }
+            assert!(resampler.inner.output_delay() <= 80);
+        }
     }
 
     #[test]
